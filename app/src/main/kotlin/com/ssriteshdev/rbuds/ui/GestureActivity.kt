@@ -389,20 +389,18 @@ class GestureActivity : Activity() {
     }
 
     /**
-     * A single-choice dialog with Done and Cancel: a tap only moves the lit row; [onDone] gets the chosen index on Done
-     * (never when no row is lit, or when it is unchanged and [always] is false), Cancel and a tap outside change nothing.
+     * A single-choice dialog with Cancel only: tapping a row selects it immediately and closes the sheet;
+     * [onDone] gets the chosen index (unless unchanged and [always] is false).
      */
     private fun choose(title: String, labels: List<String>, current: Int, always: Boolean = false, onDone: (Int) -> Unit) {
-        var pick = current
         val sheet = BottomSheetDialog(this)
-        fun refresh() { sheet.items(labels.mapIndexed { i, l ->
-            BottomSheetDialog.Item(l, selected = i == pick, onClick = { pick = i; refresh() })
-        }) }
         sheet.title(title)
-            .dismissOnSelect(false)
-            .confirm(getString(R.string.gesture_done)) { sheet.close(); if (pick >= 0 && (always || pick != current)) onDone(pick) }
+            .items(labels.mapIndexed { i, l ->
+                BottomSheetDialog.Item(l, selected = i == current, onClick = {
+                    if (always || i != current) onDone(i)
+                })
+            })
             .cancel(getString(R.string.dialog_cancel)) { sheet.close() }
-        refresh()
         sheet.show()
     }
 
