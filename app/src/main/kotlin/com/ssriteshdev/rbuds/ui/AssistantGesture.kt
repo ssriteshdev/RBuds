@@ -200,6 +200,10 @@ object AssistantGesture {
 
     /** Waits for the gesture push (at most [WAIT_MS]), opens the app/shortcut or the normal assistant, then [done]. */
     fun run(activity: Activity, done: () -> Unit) {
+        if (SystemClock.elapsedRealtime() - lastDirectLaunchAt < RECENT_MS) {
+            done()
+            return
+        }
         val start = SystemClock.elapsedRealtime()
         val handler = Handler(Looper.getMainLooper())
         fun recent(): Slot? = last.takeIf { SystemClock.elapsedRealtime() - lastAt < RECENT_MS }
