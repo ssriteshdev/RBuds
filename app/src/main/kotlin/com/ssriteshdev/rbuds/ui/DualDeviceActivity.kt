@@ -1,0 +1,225 @@
+package com.ssriteshdev.rbuds.ui
+
+import android.app.Activity
+import android.bluetooth.BluetoothManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.IBinder
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
+import com.ssriteshdev.rbuds.R
+import com.ssriteshdev.rbuds.bluetooth.BudsConnectionManager
+import com.ssriteshdev.rbuds.bluetooth.BudsService
+import com.ssriteshdev.rbuds.protocol.Capabilities
+import com.ssriteshdev.rbuds.protocol.ModelCatalog
+import com.ssriteshdev.rbuds.protocol.RowRules
+import com.ssriteshdev.rbuds.protocol.OpoProtocol
+import com.ssriteshdev.rbuds.protocol.Feature
+
+/**
+ * Dual connection, as HeyMelody has it (`[CAPTURE]` 2026-09-25, OPPO-PROTOCOL.md §19): one switch
+ * (`0x0403` feature `0x11`) and the devices the buds are connected to (`0x0112`, pushed as
+ * `0x0204` subType `06`). "Add device" is only pairing instructions, as in HeyMelody.
+ * On buds with a device manager, every paired device is listed, a tap connects or disconnects it and a
+ * button forgets it: HeyMelody's `0x0429` or realme Link's `0x040B` (OPPO-PROTOCOL.md §19, [RowRules.deviceRoute]).
+ * A preferred device can be set on models whose HeyMelody entry lists it (`0x0429`).
+ */
+class DualDeviceActivity : Activity(), BudsConnectionManager.Listener {
+
+    private var manager: BudsConnectionManager? = null
+    private var bound = false
+    private var syncing = false
+    private lateinit var root: LinearLayout
+    private lateinit var dualSwitch: Switch
+    private lateinit var deviceCard: LinearLayout
+    private var preferredText: TextView? = null
+    private var preferred: String? = null
+
+    /** Whether this model supports a dual-connection device-manager function, on buds that take `0x0429`. */
+    private fun has(fn: String): Boolean {
+        if (fn !in ModelCatalog.profile(this).dualDevice) return false
+        return Capabilities.supports(this, OpoProtocol.CMD_MULTI_CONNECT) || ModelCatalog.manual(this) != null
+    }
+    private val manages by lazy { RowRules.DUAL_MANAGE in MainActivity.rowsOf(this) }
+    private val forgets by lazy { RowRules.DUAL_FORGET in MainActivity.rowsOf(this) }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            manager = (service as BudsService.LocalBinder).getService().manager
+            manager?.addListener(this@DualDeviceActivity)
+            manager?.featureStates?.let { onFeatureStates(it) }
+            manager?.devices?.let { onDevices(it) }
+            manager?.refreshDevices()
+            manager?.requestFullStatus()
+            if (preferredText != null && Capabilities.supports(this@DualDeviceActivity, OpoProtocol.CMD_QUERY_PREFERRED))
+                manager?.refreshPreferred()
+            lock()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            manager = null
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Before super.onCreate — see ThemeRes.select.
+        ThemeRes.select(this)
+        super.onCreate(savedInstanceState)
+
+        val dp = { v: Float -> ThemeRes.dp(this, v) }
+        root = SettingRowFactory.screen(this)
+        val title = if (ModelCatalog.tripleDevice(this)) R.string.row_triple_title else R.string.dual_title
+        root.addView(SettingRowFactory.title(this, title))
+
+        dualSwitch = SettingRowFactory.buildSwitch(this, false)
+        dualSwitch.setOnCheckedChangeListener { _, on ->
+            if (!syncing) manager?.setDualDevice(on)
+        }
+        root.addView(cardView().apply {
+            addView(
+                SettingRowFactory.build(
+                    this@DualDeviceActivity, 0, title,
+                    if (title == R.string.row_triple_title) R.string.triple_switch_sub else R.string.dual_switch_sub, dualSwitch
+                ) { dualSwitch.performClick() }
+            )
+        })
+
+        if (has("setPriorityDevice")) {
+            val row = SettingRowFactory.build(this, 0, R.string.dual_preferred, 0, SettingRowFactory.buildChevron(this)) {
+                preferredSheet()
+            }
+            preferredText = SettingRowFactory.subtitle(this, row)
+            paintPreferred()
+            root.addView(cardView().apply { addView(row) }.also {
+                (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(SettingRowFactory.CARD_GAP)
+            })
+        }
+
+        root.addView(SettingRowFactory.sectionLabel(this, if (manages) R.string.dual_section_all else R.string.dual_section_devices))
+        deviceCard = cardView()
+        root.addView(deviceCard)
+        onDevices(emptyList())
+
+        setContentView(SettingRowFactory.page(root))
+    }
+
+    private fun cardView() = SettingRowFactory.card(this)
+
+    /**
+     * This phone's Bluetooth name: the fallback when the list's flag (bit 0) does not mark this phone.
+     * Null if Android will not tell us.
+     */
+    private fun ownName(): String? = try {
+        getSystemService(BluetoothManager::class.java)?.adapter?.name
+    } catch (e: SecurityException) {
+        com.ssriteshdev.rbuds.bluetooth.PacketLogger.error("phone Bluetooth name", e)
+        null
+    }
+
+    override fun onDevices(list: List<BudsConnectionManager.PairedDevice>) {
+        val own = ownName()
+        deviceCard.removeAllViews()
+        // HeyMelody's plain screen lists only connected devices; its device manager lists every one.
+        list.filter { it.connected || manages }.forEach { d ->
+            val self = d.thisPhone || d.name == own
+            val state = when {
+                self -> R.string.dual_connected_this
+                d.connected -> R.string.dual_connected
+                else -> R.string.dual_not_connected
+            }
+            val forget = if (forgets && !self) {
+                SettingRowFactory.iconButton(this, R.drawable.ic_delete, R.string.sc_device_forget) { confirmForget(d) }
+            } else null
+            val connect: (() -> Unit)? = if (manages && !self) { { confirmConnect(d) } } else null
+            val row = SettingRowFactory.build(this, 0, 0, state, forget, onClick = connect)
+            row.findViewWithTag<TextView>(SettingRowFactory.TITLE_TAG).text = d.name
+            SettingRowFactory.addRow(deviceCard, row)
+        }
+        paintPreferred()
+        SettingRowFactory.addRow(deviceCard, SettingRowFactory.build(
+            this, 0, R.string.dual_add_title, R.string.dual_add_sub, SettingRowFactory.buildChevron(this)
+        ) { showAddDevice() })
+        lock()
+    }
+
+    /** Before the bind the link state is unknown: nothing is locked. */
+    private fun lock() { manager?.let { SettingRowFactory.lockOffline(root, it.isConnected()) } }
+
+    /** Connect or disconnect another device, asked first as HeyMelody does. */
+    private fun confirmConnect(d: BudsConnectionManager.PairedDevice) {
+        val on = !d.connected
+        ConfirmDialog.show(this, getString(if (on) R.string.dual_connect_q else R.string.dual_disconnect_q, d.name), null,
+            getString(if (on) R.string.conn_action_connect else R.string.conn_action_disconnect)) {
+            manager?.deviceAct(d.mac, if (on) "connect" else "disconnect")
+        }
+    }
+
+    /** Forget another device: the buds drop its pairing. A destructive action, so it is asked first. */
+    private fun confirmForget(d: BudsConnectionManager.PairedDevice) {
+        ConfirmDialog.show(this, getString(R.string.sc_forget_q, d.name), getString(R.string.dual_forget_body),
+            getString(R.string.sc_device_forget)) {
+            manager?.deviceAct(d.mac, "forget")
+        }
+    }
+
+    private fun paintPreferred() {
+        preferredText?.text = SettingRowFactory.described(getString(R.string.dual_preferred_sub),
+            preferred?.let { mac -> manager?.devices?.firstOrNull { it.mac == mac }?.name ?: mac } ?: getString(R.string.dual_preferred_auto))
+    }
+
+    private fun preferredSheet() {
+        val sheet = BottomSheetDialog(this)
+        val devices = manager?.devices.orEmpty()
+        sheet.title(getString(R.string.dual_preferred))
+            .message(getString(R.string.dual_preferred_sub))
+            .items(listOf(BottomSheetDialog.Item(getString(R.string.dual_preferred_auto), preferred == null) {
+                manager?.setPreferred(null)
+            }) + devices.map { d ->
+                BottomSheetDialog.Item(d.name, preferred == d.mac) { manager?.setPreferred(d.mac) }
+            })
+            .show()
+    }
+
+    override fun onPreferred(mac: String?) {
+        preferred = mac
+        paintPreferred()
+    }
+
+    private fun showAddDevice() {
+        val sheet = BottomSheetDialog(this)
+        sheet.title(getString(R.string.dual_add_title))
+            .message(getString(R.string.dual_add_message))
+            .confirm(getString(R.string.dual_add_ok)) { sheet.close() }
+            .show()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bound = bindService(Intent(this, BudsService::class.java), connection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        manager?.removeListener(this)
+        if (bound) unbindService(connection)
+        bound = false
+        manager = null
+    }
+
+    override fun onFeatureStates(states: Map<Int, Int>) {
+        val v = states[Feature.DUAL_DEVICE] ?: return
+        syncing = true
+        dualSwitch.setFromBuds(v == 1)
+        syncing = false
+    }
+
+    override fun onConnected(connected: Boolean) = lock()
+    override fun onBattery(
+        left: Int?, case: Int?, right: Int?,
+        chargingLeft: Boolean, chargingCase: Boolean, chargingRight: Boolean
+    ) {}
+}
