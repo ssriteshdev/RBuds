@@ -1,0 +1,26 @@
+name: Build HelloSSRITESH JNI
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+jobs:
+  jni:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Patch JNI package prefix for HelloSSRITESH
+        run: |
+          sed -i 's/Java_com_ssriteshdev_rbuds_protocol_RustDriver_/Java_com_rfc_hellossritesh_buds_RustDriver_/g' core-jni/src/lib.rs
+      - name: Build native libs with cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --version "^3" --locked
+          cd core-jni && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../jniLibs build --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hello-jni-libs
+          path: jniLibs
+          retention-days: 7
