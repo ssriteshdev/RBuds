@@ -38,6 +38,8 @@ object AssistantGesture {
 
     @Volatile private var last: Slot? = null
     @Volatile private var lastAt = 0L
+    /** Timestamp when [onGesturePush] directly launched an app/shortcut, to suppress duplicate VOICE_COMMAND handling. */
+    @Volatile private var lastDirectLaunchAt = 0L
 
     private fun prefs(c: Context) = c.getSharedPreferences(ThemeRes.PREFS_NAME, Context.MODE_PRIVATE)
     private fun key(s: Slot) = "$PREFIX${s.side.name}_${s.gesture.name}"
@@ -104,6 +106,27 @@ object AssistantGesture {
         if (func != GestureAction.VOICE_ASSISTANT.functionByte) return
         last = slotOf(side, act) ?: return
         lastAt = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * Handles a raw `0x0204 F1` gesture push from [BudsConnectionManager].
+     * When the slot is configured as `OPEN_APP` or `OPEN_SHORTCUT`, launches it IMMEDIATELY without
+     * waiting for `VOICE_COMMAND` and suppresses any follow-up assistant fallback.
+     */
+    fun onGesturePush(context: Context, side: Int, act: Int, func: Int) {
+        val slot = slotOf(side, act) ?: return
+        val actions = GestureConfigStore.load(context, slot.side, slot.gesture)
+        val isCustom = GestureAction.OPEN_APP in actions || GestureAction.OPEN_SHORTCUT in actions
+        if (func != GestureAction.VOICE_ASSISTANT.functionByte && !isCustom) return
+        last = slot
+        lastAt = SystemClock.elapsedRealtime()
+        if (!isCustom) return
+        val target = when {
+            GestureAction.OPEN_SHORTCUT in actions -> shortcutUri(context, slot.side, slot.gesture)?.let { SHORTCUT_SCHEME_PREFIX + it }
+            else -> prefs(context).getString(key(slot), null)?.takeIf { it.isNotEmpty() }
+        } ?: return
+        lastDirectLaunchAt = SystemClock.elapsedRealtime()
+        launchTarget(context, target)
     }
 
     /**
@@ -186,14 +209,27 @@ object AssistantGesture {
     }
 
     private fun open(context: Context, slot: Slot?) {
+        // Already launched directly from the `0x0204 F1` push — never double-launch or open the assistant.
+        if (SystemClock.elapsedRealtime() - lastDirectLaunchAt < RECENT_MS) return
         val pm = context.packageManager
         val apps = HashMap<Slot, String>()
         var assistantOnly = 0
         val model = GestureModel.of(context)
         for (side in GestureSide.values()) for (gesture in model.rows.keys) {
             val actions = GestureConfigStore.load(context, side, gesture)
-            if (GestureAction.OPEN_APP in actions) app(context, side, gesture)?.let { apps[Slot(side, gesture)] = it }
-            else if (GestureAction.VOICE_ASSISTANT in actions) assistantOnly++
+            when {
+                GestureAction.OPEN_SHORTCUT in actions -> shortcutUri(context, side, gesture)?.let { apps[Slot(side, gesture)] = SHORTCUT_SCHEME_PREFIX + it }
+                GestureAction.OPEN_APP in actions -> prefs(context).getString(key(Slot(side, gesture)), null)?.takeIf { it.isNotEmpty() }?.let { apps[Slot(side, gesture)] = it }
+                GestureAction.VOICE_ASSISTANT in actions -> assistantOnly++
+            }
+        }
+        // If this gesture is explicitly bound to OPEN_APP or OPEN_SHORTCUT, never fall through to the assistant.
+        if (slot != null) {
+            val slotActions = GestureConfigStore.load(context, slot.side, slot.gesture)
+            if (GestureAction.OPEN_APP in slotActions || GestureAction.OPEN_SHORTCUT in slotActions) {
+                apps[slot]?.let { launchTarget(context, it) }
+                return
+            }
         }
         decide(slot, apps, assistantOnly)?.let { target ->
             if (launchTarget(context, target)) return

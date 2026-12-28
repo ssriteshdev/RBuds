@@ -183,10 +183,13 @@ enum class GestureAction(
     NEXT_TRACK(R.string.gesture_action_next, functionByte = 0x06, supportBit = 64),
     VOICE_ASSISTANT(R.string.gesture_action_assistant, functionByte = 0x03, supportBit = 1),
     /**
-     * "Open app": the voice assistant function on the buds, and an app of the user's for this gesture
-     * ([AssistantGesture]). Offered on each row that offers [VOICE_ASSISTANT]; not in a `support` mask.
+     * "Open app": launches a chosen app directly from the bud's `0x0204 F1` push (no voice command fallback).
      */
     OPEN_APP(R.string.gesture_action_open_app, functionByte = 0x03),
+    /**
+     * "Open app shortcut": launches a saved `ACTION_CREATE_SHORTCUT` intent directly from the bud's `0x0204 F1` push.
+     */
+    OPEN_SHORTCUT(R.string.gesture_action_open_shortcut, functionByte = 0x03),
     VOLUME_UP(R.string.gesture_action_volume_up, functionByte = 0x0B, supportBit = 8),
     VOLUME_DOWN(R.string.gesture_action_volume_down, functionByte = 0x0C, supportBit = 16),
     VOLUME(R.string.gesture_action_volume, functionByte = 0x07, supportBit = 1024),
@@ -379,8 +382,11 @@ class GestureModel private constructor(
                 } else {
                     val options = ORDER
                         .map { bit -> GestureAction.values().first { it.supportBit == bit } }
-                        // "Open app" comes after Voice assistant: the same function on the buds.
-                        .flatMap { if (it == GestureAction.VOICE_ASSISTANT) listOf(it, GestureAction.OPEN_APP) else listOf(it) }
+                        // "Open app" and "Open app shortcut" follow Voice assistant (same fn byte on the buds).
+                        .flatMap {
+                            if (it == GestureAction.VOICE_ASSISTANT) listOf(it, GestureAction.OPEN_APP, GestureAction.OPEN_SHORTCUT)
+                            else listOf(it)
+                        }
                     if (options.isNotEmpty()) rows[gesture] = options
                 }
             }
@@ -548,10 +554,13 @@ object GestureConfigStore {
                     ?: (if (model.sparseTable) 0x00 else continue)
                 var action = options.firstOrNull { model.functionByte(it) == fn }
                     ?: continue
-                // The voice assistant function is "Open app" when this gesture has an app.
+                // The voice assistant function is "Open app shortcut" / "Open app" when this gesture has one saved.
                 if (action == GestureAction.VOICE_ASSISTANT && GestureAction.OPEN_APP in options) {
                     if (legacy != null && AssistantGesture.app(context, side, gesture) == null) AssistantGesture.setApp(context, side, gesture, legacy)
-                    if (AssistantGesture.app(context, side, gesture) != null) action = GestureAction.OPEN_APP
+                    when {
+                        AssistantGesture.shortcutUri(context, side, gesture) != null -> action = GestureAction.OPEN_SHORTCUT
+                        AssistantGesture.app(context, side, gesture) != null -> action = GestureAction.OPEN_APP
+                    }
                 }
                 save(context, side, gesture, listOf(action))
             }
@@ -580,9 +589,14 @@ object GestureConfigStore {
                 val fn = deviceEntryFor(table, side, Gesture.TAP_HOLD.keyFnAction)?.function ?: continue
                 var actions = if (fn == 0x08) model.holdActions(masks[model.holdType(side)] ?: continue)
                     else listOfNotNull(model.holdChoiceFor(fn))
-                // The voice assistant function is "Open app" when the hold has an app.
-                if (actions == listOf(GestureAction.VOICE_ASSISTANT) && AssistantGesture.app(context, side, Gesture.TAP_HOLD) != null)
-                    actions = listOf(GestureAction.OPEN_APP)
+                // The voice assistant function is "Open app shortcut" / "Open app" when the hold has one saved.
+                if (actions == listOf(GestureAction.VOICE_ASSISTANT)) {
+                    actions = when {
+                        AssistantGesture.shortcutUri(context, side, Gesture.TAP_HOLD) != null -> listOf(GestureAction.OPEN_SHORTCUT)
+                        AssistantGesture.app(context, side, Gesture.TAP_HOLD) != null -> listOf(GestureAction.OPEN_APP)
+                        else -> actions
+                    }
+                }
                 if (actions.isNotEmpty()) save(context, side, Gesture.TAP_HOLD, actions)
             }
             return

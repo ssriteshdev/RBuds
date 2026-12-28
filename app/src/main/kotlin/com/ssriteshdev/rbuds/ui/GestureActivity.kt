@@ -269,9 +269,10 @@ class GestureActivity : Activity() {
      */
     private fun buildGestureRow(gesture: Gesture): View {
         val current = GestureConfigStore.load(this, side, gesture)
-        // "Open app" names its app or shortcut: "Open Spotify".
-        val app = AssistantGesture.displayName(this, side, gesture)
-        val summary = if (current == listOf(GestureAction.OPEN_APP) && app != null) getString(R.string.gesture_open_app_named, app)
+        // "Open app" / "Open app shortcut" names its target: "Open Spotify".
+        val targetName = AssistantGesture.displayName(this, side, gesture)
+        val summary = if ((current == listOf(GestureAction.OPEN_APP) || current == listOf(GestureAction.OPEN_SHORTCUT)) && targetName != null)
+            getString(R.string.gesture_open_app_named, targetName)
             else GestureConfigStore.describe(this, current)
 
 
@@ -303,9 +304,6 @@ class GestureActivity : Activity() {
         val current = AssistantGesture.app(this, side, gesture)
         val hasShortcut = AssistantGesture.shortcutUri(this, side, gesture) != null
         val sheet = BottomSheetDialog(this)
-        val shortcutRow = BottomSheetDialog.Item(getString(R.string.open_app_shortcut), selected = hasShortcut, onClick = {
-            showShortcutPicker(gesture)
-        })
         val appRows = AssistantGesture.launchableApps(this).map { (pkg, label) ->
             BottomSheetDialog.Item(label, selected = !hasShortcut && pkg == current, onClick = {
                 AssistantGesture.setApp(this, side, gesture, pkg)
@@ -315,8 +313,7 @@ class GestureActivity : Activity() {
             })
         }
         sheet.title(getString(R.string.gesture_action_open_app))
-            .message(getString(R.string.open_app_hint))
-            .items(listOf(shortcutRow) + appRows)
+            .items(appRows)
             .cancel(getString(R.string.dialog_cancel)) { sheet.close() }
         sheet.show()
     }
@@ -357,8 +354,8 @@ class GestureActivity : Activity() {
         val label = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME)
         val uri = shortcutIntent.toUri(Intent.URI_INTENT_SCHEME)
         AssistantGesture.setShortcut(this, side, gesture, uri, label)
-        GestureConfigStore.save(this, side, gesture, listOf(GestureAction.OPEN_APP))
-        writeToBuds(gesture, listOf(GestureAction.OPEN_APP))
+        GestureConfigStore.save(this, side, gesture, listOf(GestureAction.OPEN_SHORTCUT))
+        writeToBuds(gesture, listOf(GestureAction.OPEN_SHORTCUT))
         render()
     }
 
@@ -472,7 +469,11 @@ class GestureActivity : Activity() {
             val now = options.indexOfFirst { selected.contains(it) }
             // Done on "Open app" opens the app picker, also when it was already chosen (to change the app).
             choose(getString(gesture.labelRes), options.map { getString(it.labelRes) }, now, always = true) { i ->
-                if (options[i] == GestureAction.OPEN_APP) { showAppPicker(gesture); return@choose }
+                when (options[i]) {
+                    GestureAction.OPEN_APP -> { showAppPicker(gesture); return@choose }
+                    GestureAction.OPEN_SHORTCUT -> { showShortcutPicker(gesture); return@choose }
+                    else -> Unit
+                }
                 if (i == now) return@choose
                 AssistantGesture.setApp(this, side, gesture, null)
                 GestureConfigStore.save(this, side, gesture, listOf(options[i]))
@@ -534,7 +535,7 @@ class GestureActivity : Activity() {
         val choices: List<GestureAction?> = model.holdChoices.flatMap { bit ->
             if (bit == GestureModel.HOLD_NOISE) listOf(null)
             else GestureAction.values().first { it.supportBit == bit }.let {
-                if (it == GestureAction.VOICE_ASSISTANT) listOf(it, GestureAction.OPEN_APP) else listOf(it)
+                if (it == GestureAction.VOICE_ASSISTANT) listOf(it, GestureAction.OPEN_APP, GestureAction.OPEN_SHORTCUT) else listOf(it)
             }
         }
         choose(
@@ -548,6 +549,7 @@ class GestureActivity : Activity() {
             when (action) {
                 null -> showActionDialog(Gesture.TAP_HOLD, noiseModes = true)
                 GestureAction.OPEN_APP -> showAppPicker(Gesture.TAP_HOLD)
+                GestureAction.OPEN_SHORTCUT -> showShortcutPicker(Gesture.TAP_HOLD)
                 else -> {
                     AssistantGesture.setApp(this, side, Gesture.TAP_HOLD, null)
                     GestureConfigStore.save(this, side, Gesture.TAP_HOLD, listOf(action))

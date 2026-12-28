@@ -1343,7 +1343,7 @@ class BudsConnectionManager(private val context: Context) {
             if (ring) PhoneRinger.ring(context) else PhoneRinger.stop(context)
         }
         override fun gesture(side: Int, act: Int, func: Int) {
-            com.ssriteshdev.rbuds.ui.AssistantGesture.noteGesture(side, act, func)
+            com.ssriteshdev.rbuds.ui.AssistantGesture.onGesturePush(context, side, act, func)
         }
         override fun lidClose() {
             caseClosing = true

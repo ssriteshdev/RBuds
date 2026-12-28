@@ -302,6 +302,7 @@
     <string name="gesture_action_assistant">Voice assistant</string>
     <string name="gesture_action_open_app">Open app</string>
     <string name="gesture_open_app_named">Open %1$s</string>
+    <string name="gesture_action_open_shortcut" translatable="false">Open app shortcut</string>
     <string name="open_app_shortcut" translatable="false">Choose shortcut…</string>
     <string name="open_app_shortcut_empty" translatable="false">No apps offer shortcuts</string>
     <string name="open_app_hint">The gesture opens this app. Tap the gesture once and pick RBuds with “Always” in the system dialog. If another app opens, clear its defaults in the system settings.</string>
