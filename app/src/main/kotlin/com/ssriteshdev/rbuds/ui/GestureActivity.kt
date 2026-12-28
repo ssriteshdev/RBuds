@@ -42,6 +42,7 @@ import com.ssriteshdev.rbuds.widget.WidgetStateStore
 class GestureActivity : Activity() {
 
     private var side: GestureSide = GestureSide.LEFT
+    private var pendingShortcutGesture: Gesture? = null
     /** The model's rows and options, read on every render (a model pick can change it). */
     private lateinit var model: GestureModel
 
@@ -268,8 +269,8 @@ class GestureActivity : Activity() {
      */
     private fun buildGestureRow(gesture: Gesture): View {
         val current = GestureConfigStore.load(this, side, gesture)
-        // "Open app" names its app: "Open Spotify".
-        val app = AssistantGesture.app(this, side, gesture)?.let { AssistantGesture.label(this, it) }
+        // "Open app" names its app or shortcut: "Open Spotify".
+        val app = AssistantGesture.displayName(this, side, gesture)
         val summary = if (current == listOf(GestureAction.OPEN_APP) && app != null) getString(R.string.gesture_open_app_named, app)
             else GestureConfigStore.describe(this, current)
 
@@ -300,19 +301,69 @@ class GestureActivity : Activity() {
      */
     private fun showAppPicker(gesture: Gesture) {
         val current = AssistantGesture.app(this, side, gesture)
+        val hasShortcut = AssistantGesture.shortcutUri(this, side, gesture) != null
         val sheet = BottomSheetDialog(this)
+        val shortcutRow = BottomSheetDialog.Item(getString(R.string.open_app_shortcut), selected = hasShortcut, onClick = {
+            showShortcutPicker(gesture)
+        })
+        val appRows = AssistantGesture.launchableApps(this).map { (pkg, label) ->
+            BottomSheetDialog.Item(label, selected = !hasShortcut && pkg == current, onClick = {
+                AssistantGesture.setApp(this, side, gesture, pkg)
+                GestureConfigStore.save(this, side, gesture, listOf(GestureAction.OPEN_APP))
+                writeToBuds(gesture, listOf(GestureAction.OPEN_APP))
+                render()
+            })
+        }
         sheet.title(getString(R.string.gesture_action_open_app))
             .message(getString(R.string.open_app_hint))
-            .items(AssistantGesture.launchableApps(this).map { (pkg, label) ->
-                BottomSheetDialog.Item(label, selected = pkg == current, onClick = {
-                    AssistantGesture.setApp(this, side, gesture, pkg)
-                    GestureConfigStore.save(this, side, gesture, listOf(GestureAction.OPEN_APP))
-                    writeToBuds(gesture, listOf(GestureAction.OPEN_APP))
-                    render()
-                })
-            })
+            .items(listOf(shortcutRow) + appRows)
             .cancel(getString(R.string.dialog_cancel)) { sheet.close() }
         sheet.show()
+    }
+
+    /** Lists apps that expose `ACTION_CREATE_SHORTCUT` and launches the chosen creator activity. */
+    private fun showShortcutPicker(gesture: Gesture) {
+        val creators = AssistantGesture.shortcutCreators(this)
+        val sheet = BottomSheetDialog(this)
+        sheet.title(getString(R.string.open_app_shortcut))
+        if (creators.isEmpty()) {
+            sheet.message(getString(R.string.open_app_shortcut_empty))
+        } else {
+            sheet.items(creators.map { (pkg, cls, label) ->
+                BottomSheetDialog.Item(label, selected = false, onClick = {
+                    pendingShortcutGesture = gesture
+                    val intent = Intent(Intent.ACTION_CREATE_SHORTCUT)
+                        .setComponent(android.content.ComponentName(pkg, cls))
+                    runCatching { startActivityForResult(intent, REQ_CREATE_SHORTCUT) }
+                })
+            })
+        }
+        sheet.cancel(getString(R.string.dialog_cancel)) { sheet.close() }
+        sheet.show()
+    }
+
+    @Deprecated("Legacy startActivityForResult used to match project's plain Activity base class")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_CREATE_SHORTCUT || resultCode != RESULT_OK || data == null) return
+        val gesture = pendingShortcutGesture ?: return
+        pendingShortcutGesture = null
+        @Suppress("DEPRECATION")
+        val shortcutIntent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            data.getParcelableExtra(Intent.EXTRA_SHORTCUT_INTENT, Intent::class.java)
+        } else {
+            data.getParcelableExtra(Intent.EXTRA_SHORTCUT_INTENT)
+        } ?: return
+        val label = data.getStringExtra(Intent.EXTRA_SHORTCUT_NAME)
+        val uri = shortcutIntent.toUri(Intent.URI_INTENT_SCHEME)
+        AssistantGesture.setShortcut(this, side, gesture, uri, label)
+        GestureConfigStore.save(this, side, gesture, listOf(GestureAction.OPEN_APP))
+        writeToBuds(gesture, listOf(GestureAction.OPEN_APP))
+        render()
+    }
+
+    companion object {
+        private const val REQ_CREATE_SHORTCUT = 4401
     }
 
     /**

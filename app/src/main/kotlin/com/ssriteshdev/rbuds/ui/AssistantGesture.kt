@@ -20,6 +20,9 @@ import android.os.SystemClock
  */
 object AssistantGesture {
     private const val PREFIX = "open_app_"
+    private const val SHORTCUT_URI_PREFIX = "open_shortcut_uri_"
+    private const val SHORTCUT_LABEL_PREFIX = "open_shortcut_label_"
+    private const val SHORTCUT_SCHEME_PREFIX = "shortcut:"
     /** The app of the earlier version: one app for every voice assistant gesture. [GestureConfigStore] moves it. */
     private const val LEGACY_KEY = "assistant_gesture_package"
     /** A gesture push this old or older does not belong to the command. */
@@ -38,13 +41,47 @@ object AssistantGesture {
 
     private fun prefs(c: Context) = c.getSharedPreferences(ThemeRes.PREFS_NAME, Context.MODE_PRIVATE)
     private fun key(s: Slot) = "$PREFIX${s.side.name}_${s.gesture.name}"
+    private fun shortcutUriKey(s: Slot) = "$SHORTCUT_URI_PREFIX${s.side.name}_${s.gesture.name}"
+    private fun shortcutLabelKey(s: Slot) = "$SHORTCUT_LABEL_PREFIX${s.side.name}_${s.gesture.name}"
 
-    /** The app of a gesture, or null: the gesture is not "Open app". */
+    /** The app package of a gesture, or a non-null marker when a shortcut is bound. */
     fun app(c: Context, side: GestureSide, gesture: Gesture): String? =
         prefs(c).getString(key(Slot(side, gesture)), null)?.takeIf { it.isNotEmpty() }
+            ?: shortcutUri(c, side, gesture)?.let { SHORTCUT_SCHEME_PREFIX + it }
 
     fun setApp(c: Context, side: GestureSide, gesture: Gesture, pkg: String?) {
-        prefs(c).edit().apply { if (pkg == null) remove(key(Slot(side, gesture))) else putString(key(Slot(side, gesture)), pkg) }.apply()
+        val slot = Slot(side, gesture)
+        prefs(c).edit().apply {
+            if (pkg == null) remove(key(slot)) else putString(key(slot), pkg)
+            remove(shortcutUriKey(slot))
+            remove(shortcutLabelKey(slot))
+        }.apply()
+    }
+
+    /** The saved `ACTION_CREATE_SHORTCUT` intent URI for this gesture, or null. */
+    fun shortcutUri(c: Context, side: GestureSide, gesture: Gesture): String? =
+        prefs(c).getString(shortcutUriKey(Slot(side, gesture)), null)?.takeIf { it.isNotEmpty() }
+
+    /** The display label of the saved shortcut for this gesture, or null. */
+    fun shortcutLabel(c: Context, side: GestureSide, gesture: Gesture): String? =
+        prefs(c).getString(shortcutLabelKey(Slot(side, gesture)), null)?.takeIf { it.isNotEmpty() }
+
+    fun setShortcut(c: Context, side: GestureSide, gesture: Gesture, intentUri: String, label: String?) {
+        val slot = Slot(side, gesture)
+        prefs(c).edit()
+            .remove(key(slot))
+            .putString(shortcutUriKey(slot), intentUri)
+            .apply {
+                if (label.isNullOrBlank()) remove(shortcutLabelKey(slot))
+                else putString(shortcutLabelKey(slot), label)
+            }
+            .apply()
+    }
+
+    /** Human-readable target name for the gesture row summary (shortcut label or app name). */
+    fun displayName(c: Context, side: GestureSide, gesture: Gesture): String? {
+        if (shortcutUri(c, side, gesture) != null) return shortcutLabel(c, side, gesture)
+        return prefs(c).getString(key(Slot(side, gesture)), null)?.takeIf { it.isNotEmpty() }?.let { label(c, it) }
     }
 
     /** The app of the earlier version, once; it is removed after the read. */
@@ -99,7 +136,38 @@ object AssistantGesture {
             .sortedBy { it.second.lowercase() }
     }
 
-    /** Waits for the gesture push (at most [WAIT_MS]), opens the app or the normal assistant, then [done]. */
+    /** Activities that handle `ACTION_CREATE_SHORTCUT`, sorted by label: (packageName, className, label). */
+    fun shortcutCreators(context: Context): List<Triple<String, String, String>> {
+        val pm = context.packageManager
+        return pm.queryIntentActivities(Intent(Intent.ACTION_CREATE_SHORTCUT), 0)
+            .map {
+                Triple(
+                    it.activityInfo.packageName,
+                    it.activityInfo.name,
+                    it.loadLabel(pm).toString()
+                )
+            }
+            .filter { it.first != context.packageName }
+            .sortedBy { it.third.lowercase() }
+    }
+
+    /** Launches a saved shortcut URI or app package name. Returns true if started. */
+    private fun launchTarget(context: Context, target: String): Boolean {
+        if (target.startsWith(SHORTCUT_SCHEME_PREFIX)) {
+            val uri = target.removePrefix(SHORTCUT_SCHEME_PREFIX)
+            return runCatching {
+                val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+        return context.packageManager.getLaunchIntentForPackage(target)?.let {
+            context.startActivity(it)
+            true
+        } ?: false
+    }
+
+    /** Waits for the gesture push (at most [WAIT_MS]), opens the app/shortcut or the normal assistant, then [done]. */
     fun run(activity: Activity, done: () -> Unit) {
         val start = SystemClock.elapsedRealtime()
         val handler = Handler(Looper.getMainLooper())
@@ -127,8 +195,8 @@ object AssistantGesture {
             if (GestureAction.OPEN_APP in actions) app(context, side, gesture)?.let { apps[Slot(side, gesture)] = it }
             else if (GestureAction.VOICE_ASSISTANT in actions) assistantOnly++
         }
-        decide(slot, apps, assistantOnly)?.let { pkg ->
-            pm.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it); return }
+        decide(slot, apps, assistantOnly)?.let { target ->
+            if (launchTarget(context, target)) return
         }
         val handlers = pm.queryIntentActivities(Intent(Intent.ACTION_VOICE_COMMAND), 0)
             .map { Target(it.activityInfo.packageName, it.activityInfo.name) }

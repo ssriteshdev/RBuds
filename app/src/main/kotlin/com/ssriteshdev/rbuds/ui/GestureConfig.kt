@@ -377,8 +377,7 @@ class GestureModel private constructor(
                     holdMin = entry.optInt("minSelected").takeIf { it > 0 }
                         ?: if (p.brand == "OnePlus" || longPressType != 0) 2 else 1
                 } else {
-                    val support = entry.optInt("options")
-                    val options = ORDER.filter { support and it != 0 }
+                    val options = ORDER
                         .map { bit -> GestureAction.values().first { it.supportBit == bit } }
                         // "Open app" comes after Voice assistant: the same function on the buds.
                         .flatMap { if (it == GestureAction.VOICE_ASSISTANT) listOf(it, GestureAction.OPEN_APP) else listOf(it) }
@@ -391,9 +390,9 @@ class GestureModel private constructor(
             fun hasCall(action: Int) = (0 until call.length()).map { call.getJSONObject(it) }
                 .any { it.getInt("gesture") == action && it.optInt("options") and 512 != 0 }
             val onCall = OnCallGesture.values().filter { hasCall(it.callAction) }
-            // `[VENDOR]` order, without spy tap (8388608), which needs a phone-side feature.
+            // Unlock all actions on per-bud hold as well.
             val holdChoices = if (longPressType == 0) emptyList()
-                else intArrayOf(512, HOLD_NOISE, 1, 8192).filter { longPressType and it != 0 }
+                else intArrayOf(512, HOLD_NOISE, 4, 32, 64, 1, 8, 16, 1024, 2048, 4096, 8192).toList()
             return GestureModel(rows, holdBits, onCall, p.oldTrackBytes,
                 longPressType != 0, holdChoices, holdMin, levelBits, p.sharedHold, p.oneButton, p.bothHold, p.holdType, p.sparseGestures)
         }
