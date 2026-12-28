@@ -40,7 +40,7 @@ jobs:
           cd core-jni && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
       - name: Unit tests and lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug
-      - run: ./gradlew assembleRelease bundleRelease
+      - run: ./gradlew assembleDebug assembleRelease bundleRelease
       - name: Release names
         id: release
         run: |
@@ -49,7 +49,7 @@ jobs:
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk "out/RBuds$ver.apk"
           else
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "out/RBuds$ver-unsigned.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "out/RBuds$ver-debug.apk"
           fi
           cp app/build/outputs/bundle/release/app-release.aab "out/RBuds$ver.aab"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
