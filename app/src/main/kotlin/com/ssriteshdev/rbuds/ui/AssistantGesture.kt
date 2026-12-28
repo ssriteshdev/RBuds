@@ -179,8 +179,16 @@ object AssistantGesture {
         if (target.startsWith(SHORTCUT_SCHEME_PREFIX)) {
             val uri = target.removePrefix(SHORTCUT_SCHEME_PREFIX)
             return runCatching {
-                val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
+                val intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+                if (intent.action == "com.rfc.hellossritesh.action.RUN_SHORTCUT") {
+                    val bgIntent = Intent("com.rfc.hellossritesh.action.RUN_SHORTCUT_BG")
+                        .setPackage("com.rfc.hellossritesh")
+                        .apply { intent.extras?.let { putExtras(it) } }
+                    context.sendBroadcast(bgIntent)
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }
                 true
             }.getOrDefault(false)
         }
